@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Connector Kit status</title>
+<style>
+  :root { --fg:#1d2330; --muted:#6b7385; --line:#e3e6ec; --ok:#1f7a4d; --bad:#b42318; --warn:#9a6700; --bg:#fafbfc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 28px 0 8px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  table { width:100%; border-collapse: collapse; background:#fff; border:1px solid var(--line); }
+  th, td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align: top; }
+  th { font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  td.num { font-variant-numeric: tabular-nums; text-align:right; }
+  .card { background:#fff; border:1px solid var(--line); padding:14px 16px; margin-bottom:12px; }
+  .row { display:flex; gap:12px; align-items:center; justify-content:space-between; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; border:1px solid currentColor; }
+  .succeeded,.approved,.auto_applied { color:var(--ok); } .failed,.rejected { color:var(--bad); }
+  .running,.paused,.pending_review { color:var(--warn); }
+  button { font:inherit; padding:4px 10px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button:hover { border-color:#9aa3b5; }
+  code { font-size:12px; background:#f1f3f6; padding:1px 4px; }
+  .muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Connector Kit</h1>
+  <p class="sub">Connectors, sync runs and schema-drift reviews. Refreshes every 3 s.</p>
+  <div id="connectors"></div>
+  <h2>Drift events</h2>
+  <div id="drift"></div>
+  <h2>Recent sync runs</h2>
+  <div id="runs"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const api = async (method, path, body) => {
+  const res = await fetch(path, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) alert(json?.error ?? `HTTP ${res.status}`);
+  return json;
+};
+
+async function sync(id) { await api("POST", `/api/connectors/${id}/sync`, {}); refresh(); }
+async function review(id, action) { await api("POST", `/api/drift-events/${id}/${action}`, { reviewer: "status-page" }); refresh(); }
+
+function renderConnectors(list) {
+  $("connectors").innerHTML = list.map((c) => `
+    <div class="card">
+      <div class="row">
+        <div><strong>${esc(c.name)}</strong> <code>${esc(c.id)}</code> <span class="muted">spec v${c.specVersion}</span>
+          ${c.pendingDrift ? pill("pending_review") : ""}</div>
+        <button onclick="sync('${esc(c.id)}')" ${c.running ? "disabled" : ""}>${c.running ? "Syncing..." : "Sync now"}</button>
+      </div>
+      <table style="margin-top:10px">
+        <tr><th>Stream</th><th>Pagination</th><th>Rows</th><th>Incremental cursor</th><th>Checkpoint</th></tr>
+        ${c.streams.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.pagination)}</td><td class="num">${s.rows}</td>
+          <td>${s.incremental ? `<code>${esc(s.cursor ?? "none yet")}</code>` : '<span class="muted">full</span>'}</td>
+          <td>${s.hasCheckpoint ? '<span class="pill running">resume point saved</span>' : '<span class="muted">-</span>'}</td></tr>`).join("")}
+      </table>
+    </div>`).join("");
+}
+
+function renderDrift(events) {
+  if (!events.length) { $("drift").innerHTML = '<p class="muted">No schema changes detected yet.</p>'; return; }
+  $("drift").innerHTML = `<table><tr><th>#</th><th>Stream</th><th>Status</th><th>Change</th><th>Proposed patch</th><th></th></tr>
+    ${events.map((e) => {
+      const d = e.diff, parts = [];
+      if (d.added.length) parts.push("+ " + d.added.map((f) => f.field).join(", "));
+      if (d.removed.length) parts.push("- " + d.removed.map((f) => f.field).join(", "));
+      for (const t of d.typeChanged) parts.push(`${t.field}: ${t.from} -> ${t.to}`);
+      const ops = e.proposal ? e.proposal.operations.map((o) => o.op === "map_field" ? `map ${o.from} -> ${o.to}` : `cast ${o.field} to ${o.to}`).join("<br>") || '<span class="muted">none</span>'
+        : `<span class="failed">${esc(e.proposalError ?? "")}</span>`;
+      const actions = e.status === "pending_review"
+        ? `${e.proposal ? `<button onclick="review(${e.id},'approve')">Approve</button> ` : ""}<button onclick="review(${e.id},'reject')">Accept as-is</button>` : "";
+      return `<tr><td>${e.id}</td><td>${esc(e.connectorId)}.${esc(e.stream)}</td><td>${pill(e.status)}</td>
+        <td>${esc(parts.join(" | "))}</td><td>${ops}${e.proposal?.summary ? `<div class="muted">${esc(e.proposal.summary)}</div>` : ""}</td><td>${actions}</td></tr>`;
+    }).join("")}</table>`;
+}
+
+function renderRuns(runs) {
+  if (!runs.length) { $("runs").innerHTML = '<p class="muted">No runs yet. Press "Sync now".</p>'; return; }
+  $("runs").innerHTML = `<table><tr><th>Run</th><th>Connector</th><th>Status</th><th>Rows</th><th>Pages</th><th>Retries</th><th>Duration</th><th>Streams</th></tr>
+    ${runs.map((r) => `<tr><td>${r.id}</td><td>${esc(r.connectorId)} <span class="muted">v${r.specVersion}</span></td><td>${pill(r.status)}</td>
+      <td class="num">${r.rowsSynced}</td><td class="num">${r.pages}</td><td class="num">${r.retries}</td>
+      <td class="num">${r.durationMs ?? "-"} ms</td>
+      <td>${r.streams.map((s) => `${esc(s.stream)} ${pill(s.status)}${s.resumedFromCheckpoint ? ' <span class="muted">(resumed)</span>' : ""}`).join(" ")}
+      ${r.error ? `<div class="failed">${esc(r.error)}</div>` : ""}</td></tr>`).join("")}</table>`;
+}
+
+async function refresh() {
+  const [connectors, drift, runs] = await Promise.all([
+    fetch("/api/connectors").then((r) => r.json()),
+    fetch("/api/drift-events").then((r) => r.json()),
+    fetch("/api/runs?limit=15").then((r) => r.json()),
+  ]);
+  renderConnectors(connectors); renderDrift(drift); renderRuns(runs);
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

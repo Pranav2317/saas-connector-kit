@@ -1,0 +1,32 @@
+{
+  "name": "saas-connector-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Declarative SaaS-to-warehouse connector framework: auth, pagination, retries with backoff, checkpointed resumable syncs, SQLite upserts, and schema-drift detection with human-approved spec patches.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "start": "node dist/src/main.js",
+    "mock-saas": "tsx src/mock-saas/cli.ts",
+    "demo": "tsx scripts/demo.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
